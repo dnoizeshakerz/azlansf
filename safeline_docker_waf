@@ -1,4 +1,22 @@
 #!/bin/bash
+# Install Docker CE and SafeLine WAF (Chaitin) on RHEL/CentOS/AlmaLinux/Rocky.
 
-yum-config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo ; yum  -y install docker-ce docker-ce-cli containerd.io docker-compose-plugin ; systemctl start docker ; systemctl enable docker
-bash -c "$(curl -fsSLk https://waf.chaitin.com/release/latest/manager.sh)" -- --en
+set -euo pipefail
+
+if [[ "$(id -u)" -ne 0 ]]; then
+    echo "Error: This script must be run as root." >&2
+    exit 1
+fi
+
+PKG_MGR="yum"
+command -v dnf &>/dev/null && PKG_MGR="dnf"
+
+yum-config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
+"$PKG_MGR" -y install docker-ce docker-ce-cli containerd.io docker-compose-plugin
+systemctl enable --now docker
+
+INSTALLER=$(mktemp)
+trap 'rm -f "$INSTALLER"' EXIT
+
+curl -fsSL https://waf.chaitin.com/release/latest/manager.sh -o "$INSTALLER"
+bash "$INSTALLER" --en

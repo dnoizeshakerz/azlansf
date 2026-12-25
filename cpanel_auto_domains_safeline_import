@@ -1,82 +1,140 @@
 #!/bin/bash
-# cpanel_to_safeline.sh
-# Pull domains from cPanel/WHM and add to SafeLine WAF
+# cpanel_auto_domains_safeline_import
+# Pull domains from cPanel/WHM and import them into SafeLine WAF.
+#
+# Required environment variables:
+#   SAFELINE_HOST   - SafeLine console hostname or IP (e.g., waf.example.com)
+#   SAFELINE_TOKEN  - SafeLine Open API token (X-SLCE-API-TOKEN)
+#
+# Optional environment variables:
+#   SAFELINE_PORT        - SafeLine API port (default: 9443)
+#   SAFELINE_UPSTREAM_PORT - Upstream port for imported sites (default: 8443)
+#   SAFELINE_INSECURE    - Set to "1" to skip TLS verification for self-signed certs (default: 0)
 
-# --- CONFIGURATION ---
-CPANEL_USER="root"                     # SSH user for WHM/cPanel
-SAFELINE_HOST="dev.sfdns.net"
-SAFELINE_PORT="9443"
-SAFELINE_TOKEN="k1SWJxPvK8PyADQhH0u5p3YjIZJ0AcFb"
+set -euo pipefail
+
+if [[ "$(id -u)" -ne 0 ]]; then
+    echo "[!] Error: This script must be run as root." >&2
+    exit 1
+fi
+
+: "${SAFELINE_HOST:?Error: SAFELINE_HOST environment variable is required.}"
+: "${SAFELINE_TOKEN:?Error: SAFELINE_TOKEN environment variable is required.}"
+SAFELINE_PORT="${SAFELINE_PORT:-9443}"
+SAFELINE_UPSTREAM_PORT="${SAFELINE_UPSTREAM_PORT:-8443}"
+SAFELINE_INSECURE="${SAFELINE_INSECURE:-0}"
 LOG_FILE="/root/safeline_import_$(date +%F_%H%M).log"
 
-# --- FUNCTIONS ---
 log() {
-    echo -e "$1" | tee -a "$LOG_FILE"
+    printf '%s\n' "$1" | tee -a "$LOG_FILE"
 }
 
 get_cpanel_domains() {
-    # Pull all users
-    cpanel_users=$(whmapi1 listaccts | grep user: | awk '{print $2}')
+    local cpanel_users user main_domain addons subs
+    local -a domains=()
 
-    domains=()
+    cpanel_users=$(whmapi1 listaccts 2>/dev/null | awk '/^\s*user:/{print $2}')
+
     for user in $cpanel_users; do
-        # Get main domain
-        main_domain=$(whmapi1 accountsummary user=$user | grep domain: | awk '{print $2}')
+        main_domain=$(whmapi1 accountsummary user="$user" 2>/dev/null | awk '/^\s*domain:/{print $2}')
         [[ -n "$main_domain" ]] && domains+=("$main_domain")
 
-        # Get addon domains
-        addons=$(whmapi1 listaddondomains user=$user | grep domain: | awk '{print $2}')
-        [[ -n "$addons" ]] && domains+=($addons)
+        addons=$(whmapi1 listaddondomains user="$user" 2>/dev/null | awk '/^\s*domain:/{print $2}')
+        if [[ -n "$addons" ]]; then
+            while IFS= read -r d; do
+                [[ -n "$d" ]] && domains+=("$d")
+            done <<< "$addons"
+        fi
 
-        # Get subdomains
-        subs=$(whmapi1 listsupdomains user=$user | grep domain: | awk '{print $2}')
-        [[ -n "$subs" ]] && domains+=($subs)
+        subs=$(whmapi1 listsubdomains user="$user" 2>/dev/null | awk '/^\s*domain:/{print $2}')
+        if [[ -n "$subs" ]]; then
+            while IFS= read -r d; do
+                [[ -n "$d" ]] && domains+=("$d")
+            done <<< "$subs"
+        fi
     done
 
-    # Remove duplicates
-    unique_domains=($(echo "${domains[@]}" | tr ' ' '\n' | sort -u))
-    echo "${unique_domains[@]}"
+    if [[ "${#domains[@]}" -eq 0 ]]; then
+        return 0
+    fi
+
+    printf '%s\n' "${domains[@]}" | sort -u
 }
 
-add_domain_safeline() {
+build_payload() {
     local domain="$1"
-
-    read -r -d '' PAYLOAD <<EOF
+    if command -v jq &>/dev/null; then
+        jq -n \
+            --arg port "$SAFELINE_UPSTREAM_PORT" \
+            --arg domain "$domain" \
+            --arg upstream "http://${domain}:${SAFELINE_UPSTREAM_PORT}" \
+            '{
+                ports: [$port],
+                server_names: [$domain],
+                upstreams: [$upstream],
+                comment: "Imported from cPanel",
+                load_balance: {balance_type: 1}
+            }'
+    else
+        cat <<EOF
 {
-  "ports": ["8443"],
-  "server_names": ["$domain"],
-  "upstreams": ["http://$domain:8443"],
+  "ports": ["${SAFELINE_UPSTREAM_PORT}"],
+  "server_names": ["${domain}"],
+  "upstreams": ["http://${domain}:${SAFELINE_UPSTREAM_PORT}"],
   "comment": "Imported from cPanel",
   "load_balance": {"balance_type": 1}
 }
 EOF
-
-    RESPONSE=$(curl -s -X POST "https://$SAFELINE_HOST:$SAFELINE_PORT/api/open/site" \
-        -H "Content-Type: application/json" \
-        -H "X-SLCE-API-TOKEN: $SAFELINE_TOKEN" \
-        -d "$PAYLOAD" --insecure)
-
-    log "[*] Response for $domain: $RESPONSE"
-
-    if echo "$RESPONSE" | grep -q '"err":null'; then
-        log "[✔] Successfully added $domain"
-    else
-        log "[!] ⚠️ Failed to add $domain. Response: $RESPONSE"
     fi
 }
 
-# --- MAIN ---
-log "[*] Starting cPanel -> SafeLine import process..."
+add_domain_safeline() {
+    local domain="$1"
+    local payload response
+    local -a curl_opts=(-sS -X POST)
 
-domains=$(get_cpanel_domains)
+    if [[ "$SAFELINE_INSECURE" == "1" ]]; then
+        curl_opts+=(-k)
+    fi
 
-if [[ -z "$domains" ]]; then
-    log "[!] No domains found on cPanel/WHM server."
-    exit 1
-fi
+    payload=$(build_payload "$domain")
 
-for domain in $domains; do
-    add_domain_safeline "$domain"
-done
+    response=$(curl "${curl_opts[@]}" "https://${SAFELINE_HOST}:${SAFELINE_PORT}/api/open/site" \
+        -H "Content-Type: application/json" \
+        -H "X-SLCE-API-TOKEN: ${SAFELINE_TOKEN}" \
+        -d "$payload") || true
 
-log "[*] All domains processed. Log saved to: $LOG_FILE"
+    log "[*] Response for ${domain}: ${response}"
+
+    if grep -q '"err":null' <<< "$response"; then
+        log "[OK] Successfully added ${domain}"
+    else
+        log "[!] Failed to add ${domain}. Response: ${response}"
+    fi
+}
+
+main() {
+    if ! command -v whmapi1 &>/dev/null; then
+        log "[!] Error: whmapi1 not found. Run this on a cPanel/WHM server."
+        exit 1
+    fi
+
+    log "[*] Starting cPanel -> SafeLine import process..."
+
+    local domains
+    domains=$(get_cpanel_domains)
+
+    if [[ -z "$domains" ]]; then
+        log "[!] No domains found on cPanel/WHM server."
+        exit 1
+    fi
+
+    local domain
+    while IFS= read -r domain; do
+        [[ -n "$domain" ]] && add_domain_safeline "$domain"
+    done <<< "$domains"
+
+    log "[*] All domains processed. Log saved to: ${LOG_FILE}"
+}
+
+main "$@"

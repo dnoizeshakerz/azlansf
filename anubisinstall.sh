@@ -1,9 +1,14 @@
 #!/bin/bash
+# Deploy Anubis WAF in front of cPanel ea-nginx + Apache.
+#
+# Optional environment variables:
+#   SERVER_IP - Override automatic public IP detection for Anubis TARGET.
 
-# Ensure the script is run as root
-if [ "$EUID" -ne 0 ]; then
-  echo "Please run this script as root."
-  exit 1
+set -euo pipefail
+
+if [[ "$(id -u)" -ne 0 ]]; then
+    echo "Error: Please run this script as root." >&2
+    exit 1
 fi
 
 echo "========================================================================"
@@ -15,13 +20,12 @@ LINE_TO_ADD='SetEnvIf X-Forwarded-Proto "https" HTTPS=on'
 
 mkdir -p "$(dirname "$APACHE_CONF")"
 
-if [ -f "$APACHE_CONF" ] && grep -Fq "$LINE_TO_ADD" "$APACHE_CONF"; then
-    echo "-> Line already exists in $APACHE_CONF. Skipping."
+if [[ -f "$APACHE_CONF" ]] && grep -Fq "$LINE_TO_ADD" "$APACHE_CONF"; then
+    echo "-> Line already exists in ${APACHE_CONF}. Skipping."
 else
     echo "$LINE_TO_ADD" >> "$APACHE_CONF"
-    echo "-> Successfully added line to $APACHE_CONF."
+    echo "-> Successfully added line to ${APACHE_CONF}."
 fi
-
 
 echo "========================================================================"
 # 2. CREATE ANUBIS BOT DETECTION POLICY
@@ -56,7 +60,7 @@ bots:
   # TIER 2: HARD BLOCKS (Dropped instantly with a 403)
   # ----------------------------------------------------------------------------
   - name: block-ai-scrapers
-    user_agent_regex: '(?i)(GPTBot|ChatGPT-User|ClaudeBot|Claude-Web|Anthropic-AI|PerplexityBot|ImagesiftBot|Omgilibot|Omgimediabot|BytesSpider|CCBot|Diffbot|FacebookBot|Google-Extended)'
+    user_agent_regex: '(?i)(GPTBot|ChatGPT-User|ClaudeBot|Claude-Web|Anthropic-AI|PerplexityBot|ImagesiftBot|Omgilibot|Omgimediabot|Bytespider|CCBot|Diffbot|FacebookBot|Google-Extended)'
     action: DENY
 
   - name: block-vulnerability-scanners
@@ -67,7 +71,7 @@ bots:
   # TIER 3: AUTH PROTECTION & CATCHALLS
   # ----------------------------------------------------------------------------
   - name: elevate-login-security
-    path_regex: '(/index.php/login|/remote.php/dav|/index.php/core/connect|/wp-login.php)'
+    path_regex: '(/index\.php/login|/remote\.php/dav|/index\.php/core/connect|/wp-login\.php)'
     action: CHALLENGE
     challenge:
       algorithm: fast
@@ -80,21 +84,19 @@ bots:
       algorithm: preact
       difficulty: 4
 EOF
-echo "-> Policy written to $POLICY_FILE."
-
+echo "-> Policy written to ${POLICY_FILE}."
 
 echo "========================================================================"
 # 3. CONFIGURE DOCKER-COMPOSE WITH PUBLIC IP DETECT
 # ========================================================================
 echo "Step 3: Fetching Public IP and generating docker-compose.yml..."
-SERVER_IP=$(curl -s https://api.ipify.org || curl -s https://ifconfig.me || curl -s https://icanhazip.com)
+SERVER_IP="${SERVER_IP:-$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || curl -fsS --max-time 5 https://ifconfig.me 2>/dev/null || curl -fsS --max-time 5 https://icanhazip.com 2>/dev/null || true)}"
 
-if [ -z "$SERVER_IP" ]; then
-    echo "!!! Warning: Could not detect public IP automatically. Using placeholder 103.27.74.53."
-    SERVER_IP="103.27.74.53"
-else
-    echo "-> Detected Public IP: $SERVER_IP"
+if [[ -z "$SERVER_IP" ]]; then
+    echo "Error: Could not detect public IP automatically. Re-run with SERVER_IP=<your_server_ip>." >&2
+    exit 1
 fi
+echo "-> Target Server IP: ${SERVER_IP}"
 
 DOCKER_COMPOSE_FILE="/opt/anubis-waf/docker-compose.yml"
 mkdir -p "$(dirname "$DOCKER_COMPOSE_FILE")"
@@ -115,15 +117,20 @@ services:
     volumes:
       - ./botPolicy.yaml:/data/botPolicy.yaml:ro
 EOF
-echo "-> Configuration written to $DOCKER_COMPOSE_FILE."
-
+echo "-> Configuration written to ${DOCKER_COMPOSE_FILE}."
 
 echo "========================================================================"
-# 4. CONFIGURE NGINX CPANEL PROXY
+# 4. CONFIGURE NGINX CPANEL PROXY (WITH BACKUP)
 # ========================================================================
 echo "Step 4: Writing cPanel Nginx configurations..."
 NGINX_CONF="/etc/nginx/conf.d/includes-optional/cpanel-proxy.conf"
+NGINX_BACKUP="/opt/anubis-waf/cpanel-proxy.conf.orig"
 mkdir -p "$(dirname "$NGINX_CONF")"
+
+if [[ -f "$NGINX_CONF" && ! -f "$NGINX_BACKUP" ]]; then
+    cp -a "$NGINX_CONF" "$NGINX_BACKUP"
+    echo "-> Backed up original ${NGINX_CONF} to ${NGINX_BACKUP}."
+fi
 
 cat << 'EOF' > "$NGINX_CONF"
 # ==============================================================================
@@ -159,28 +166,27 @@ proxy_busy_buffers_size    256k;
 # 5. Hand off tracking target to Anubis WAF
 set $CPANEL_APACHE_PROXY_PASS http://127.0.0.1:8923;
 EOF
-echo "-> Proxy configuration written to $NGINX_CONF."
-
+echo "-> Proxy configuration written to ${NGINX_CONF}."
 
 echo "========================================================================"
 # 5. INSTALL REQUIRED PACKAGES
 # ========================================================================
+PKG_MGR="yum"
+command -v dnf &>/dev/null && PKG_MGR="dnf"
+
 echo "Step 5: Installing ea-nginx + ea-nginx-http2 ..."
-yum -y install ea-nginx
-yum -y install ea-nginx-http2 
+"$PKG_MGR" -y install ea-nginx ea-nginx-http2
 
 echo "Step 6: Checking and installing Docker Environment..."
-if ! command -v docker &> /dev/null; then
+if ! command -v docker &>/dev/null; then
     echo "-> Docker not found. Installing now..."
     yum-config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
-    dnf -y install docker-ce docker-ce-cli containerd.io docker-compose-plugin
-    systemctl start docker
-    systemctl enable docker
+    "$PKG_MGR" -y install docker-ce docker-ce-cli containerd.io docker-compose-plugin
+    systemctl enable --now docker
     echo "-> Docker engine successfully installed and enabled."
 else
     echo "-> Docker is already installed. Skipping installation."
 fi
-
 
 echo "========================================================================"
 # 6. BUILD, REBUILD AND DEPLOY ARCHITECTURE
@@ -188,11 +194,14 @@ echo "========================================================================"
 echo "Final Step: Rebuilding web configurations and starting containers..."
 /scripts/rebuildhttpdconf
 /scripts/ea-nginx config --all
+nginx -t
 /scripts/restartsrv_httpd
 
-cd /opt/anubis-waf/
-docker compose down --remove-orphans 2>/dev/null || true
-docker compose up -d
+(
+    cd /opt/anubis-waf/
+    docker compose down --remove-orphans 2>/dev/null || true
+    docker compose up -d
+)
 
 echo "========================================================================"
 echo "ANUBIS WAF DEPLOYMENT SUCCESSFUL!"
