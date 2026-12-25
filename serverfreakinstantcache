@@ -62,7 +62,7 @@ final class Serverfreak_Instant_Cache {
             // Apache 2.4+
             $htaccess = $this->cache_dir . '.htaccess';
             if (!file_exists($htaccess)) {
-                @file_put_contents($htaccess, "Options -Indexes\n<<IfModule authz_core_module>\n    Require all denied\n</IfModule>\n", LOCK_EX);
+                @file_put_contents($htaccess, "Options -Indexes\n<IfModule authz_core_module>\n    Require all denied\n</IfModule>\n", LOCK_EX);
             }
 
             // Nginx
@@ -159,17 +159,6 @@ final class Serverfreak_Instant_Cache {
                 '<div class="notice notice-error"><p><strong>Serverfreak Cache Warning:</strong> Cache directory is not writable: <code>%s</code>. Caching is disabled.</p></div>',
                 esc_html($this->cache_dir)
             );
-        }
-
-        $htaccess_file = ABSPATH . '.htaccess';
-        if (file_exists($htaccess_file) && is_readable($htaccess_file)) {
-            $content = @file_get_contents($htaccess_file);
-            if ($content === false || strpos($content, '# Serverfreak Instant Cache') === false) {
-                $fix_url = wp_nonce_url(admin_url('?sic_rewrite=1'), 'sic_rewrite');
-                $warnings[] = '<div class="notice notice-warning"><p><strong>Serverfreak Cache Warning:</strong> Rewrite rules missing from <code>.htaccess</code>. <a href="' . esc_url($fix_url) . '">Click here to fix</a>.</p></div>';
-            }
-        } elseif (!is_writable(ABSPATH)) {
-            $warnings[] = '<div class="notice notice-warning"><p><strong>Serverfreak Cache Warning:</strong> Cannot create <code>.htaccess</code>. Please ensure the WordPress root directory is writable or add rules manually.</p></div>';
         }
 
         if (!function_exists('gzencode')) {
@@ -283,74 +272,32 @@ final class Serverfreak_Instant_Cache {
         wp_safe_remote_get($url, $args);
     }
 
-    // ==================== HTACCESS / REWRITE ====================
+    // ==================== HTACCESS CLEANUP ====================
 
+    /**
+     * Cache entries are stored using MD5 keys (incorporating scheme, host, URI,
+     * device, and WebP variants) and served via try_serve_cache(). Legacy
+     * .htaccess URI rewrite rules could never match MD5-hashed files, so remove
+     * any stale rules if present.
+     */
     public function maybe_write_htaccess(): void {
         static $done = false;
         if ($done) return;
         $done = true;
 
-        if (isset($_GET['sic_rewrite']) && current_user_can('manage_options')) {
-            check_admin_referer('sic_rewrite');
-            $this->write_htaccess_directly();
-            wp_die('Serverfreak Cache: .htaccess rewrite rules updated. <a href="' . esc_url(home_url('/')) . '">Go home</a>');
-        }
-
         $htaccess_file = ABSPATH . '.htaccess';
-        if (!file_exists($htaccess_file)) {
-            if (is_writable(ABSPATH)) {
-                @file_put_contents($htaccess_file, "# BEGIN WordPress\n# END WordPress\n", LOCK_EX);
-            } else {
-                return;
-            }
+        if (!file_exists($htaccess_file) || !is_writable($htaccess_file)) {
+            return;
         }
 
         $content = @file_get_contents($htaccess_file);
-        if ($content === false) return;
-
-        if (strpos($content, '# Serverfreak Instant Cache') !== false) return;
-
-        $this->write_htaccess_directly();
+        if ($content !== false && strpos($content, '# Serverfreak Instant Cache') !== false) {
+            $this->remove_htaccess_rules();
+        }
     }
 
     public function write_htaccess_directly(): void {
-        $htaccess_file = ABSPATH . '.htaccess';
-        $cache_path    = ltrim(str_replace(ABSPATH, '', $this->cache_dir), '/');
-
-        $rules  = "\n";
-        $rules .= "# Serverfreak Instant Cache\n";
-        $rules .= "<IfModule mod_rewrite.c>\n";
-        $rules .= "RewriteEngine On\n";
-        $rules .= "RewriteCond %{REQUEST_METHOD} GET\n";
-        $rules .= "RewriteCond %{QUERY_STRING} ^$\n";
-        $rules .= "RewriteCond %{HTTP_COOKIE} !wordpress_logged_in [NC]\n";
-        $rules .= "RewriteCond %{HTTP_COOKIE} !wp_woocommerce_session [NC]\n";
-        $rules .= "RewriteCond %{HTTP_COOKIE} !woocommerce_items_in_cart [NC]\n";
-        $rules .= "RewriteCond %{HTTP_COOKIE} !woocommerce_cart_hash [NC]\n";
-        $rules .= "RewriteCond %{REQUEST_URI} !^/(wp-admin|wp-login|wp-content|wp-includes|cart|checkout|my-account|wc-api|wc-ajax|cartflows|edd-sl|members|groups|forums|topic|reply) [NC]\n";
-
-        $rules .= "RewriteCond %{HTTP:Accept-Encoding} gzip\n";
-        $rules .= "RewriteCond %{DOCUMENT_ROOT}/" . $cache_path . "%{REQUEST_URI}.html.gz -f\n";
-        $rules .= "RewriteRule ^(.*)$ /" . $cache_path . "%{REQUEST_URI}.html.gz [L,E=no-gzip:1]\n";
-        $rules .= "\n";
-        $rules .= "RewriteCond %{DOCUMENT_ROOT}/" . $cache_path . "%{REQUEST_URI}.html -f\n";
-        $rules .= "RewriteRule ^(.*)$ /" . $cache_path . "%{REQUEST_URI}.html [L]\n";
-        $rules .= "</IfModule>\n";
-        $rules .= "# /Serverfreak Instant Cache\n";
-
-        if (file_exists($htaccess_file) && is_writable($htaccess_file)) {
-            $content = file_get_contents($htaccess_file);
-            $content = preg_replace('/\n# Serverfreak Instant Cache.*?# \/Serverfreak Instant Cache\n/s', '', $content);
-
-            $wp_begin = '# BEGIN WordPress';
-            if (strpos($content, $wp_begin) !== false) {
-                $content = str_replace($wp_begin, $rules . $wp_begin, $content);
-            } else {
-                $content = $rules . $content;
-            }
-
-            @file_put_contents($htaccess_file, $content, LOCK_EX);
-        }
+        $this->remove_htaccess_rules();
     }
 
     public function remove_htaccess_rules(): void {
@@ -683,11 +630,13 @@ final class Serverfreak_Instant_Cache {
         $file      = $this->cache_dir . $key . '.html';
         $gzip_file = $this->cache_dir . $key . '.html.gz';
         $meta_file = $this->cache_dir . $key . '.json';
-        $tmp       = $this->cache_dir . $key . '.tmp';
+        $tmp       = $this->cache_dir . $key . '.' . getmypid() . '.' . uniqid('', true) . '.tmp';
 
         // Atomic write
         if (@file_put_contents($tmp, $html, LOCK_EX) === strlen($html)) {
-            rename($tmp, $file);
+            @rename($tmp, $file);
+        } else {
+            @unlink($tmp);
         }
 
         if (function_exists('gzencode')) {
@@ -695,7 +644,9 @@ final class Serverfreak_Instant_Cache {
             if ($gz !== false) {
                 $tmp_gz = $tmp . '.gz';
                 if (@file_put_contents($tmp_gz, $gz, LOCK_EX) === strlen($gz)) {
-                    rename($tmp_gz, $gzip_file);
+                    @rename($tmp_gz, $gzip_file);
+                } else {
+                    @unlink($tmp_gz);
                 }
             }
         }
@@ -705,8 +656,10 @@ final class Serverfreak_Instant_Cache {
             'uri'  => $_SERVER['REQUEST_URI'] ?? '/',
         ]), LOCK_EX);
 
-        header(self::HEADER_HIT . ': MISS');
-        header(self::HEADER_GZIP . ': ' . (function_exists('gzencode') ? 'YES' : 'NO'));
+        if (!headers_sent()) {
+            header(self::HEADER_HIT . ': MISS');
+            header(self::HEADER_GZIP . ': ' . (function_exists('gzencode') ? 'YES' : 'NO'));
+        }
     }
 
     private function delete_cache_files(string $key): void {

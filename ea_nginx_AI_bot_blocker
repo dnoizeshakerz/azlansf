@@ -1,70 +1,69 @@
 #!/bin/bash
+# Deploy standalone AI Bot Blocker for cPanel ea-nginx.
+# Tip: For full 8G Firewall + AI Bot blocking, use 8g-firewall/install-8g-firewall.sh --target cpanel:nginx.
+#
+# NOTE: High-false-positive generic tokens (WeChat, Applebot, DuckDuckBot,
+# FacebookBot, Amazon, Atlassian, Zendesk, Klaviyo, etc.) are excluded from
+# the default list below so legitimate browsers, previews, and webhooks are
+# not broken. Add them back if your environment explicitly needs them blocked.
 
-# Ensure the script is run as root
-if [ "$EUID" -ne 0 ]; then
-  echo "❌ Error: Please run this script as root."
-  exit 1
+set -euo pipefail
+
+if [[ "$(id -u)" -ne 0 ]]; then
+    echo "[ERROR] Please run this script as root." >&2
+    exit 1
 fi
 
-echo "🚀 Starting ea-nginx AI Bot Blocker deployment..."
+if [[ ! -x /usr/local/cpanel/scripts/ea-nginx ]]; then
+    echo "[ERROR] cPanel ea-nginx script not found (/usr/local/cpanel/scripts/ea-nginx)." >&2
+    exit 1
+fi
 
-# Define file paths
+echo "[INFO] Starting ea-nginx AI Bot Blocker deployment..."
+
 MAP_FILE="/etc/nginx/conf.d/block_ai_bots_map.conf"
 RULES_DIR="/etc/nginx/conf.d/server-includes"
 RULES_FILE="${RULES_DIR}/block_ai_bots_rules.conf"
 
-# 1. Create server-includes directory if it doesn't exist
-echo "📁 Checking/creating configuration directories..."
 mkdir -p "$RULES_DIR"
 
-# 2. Write the global map file
-echo "📝 Writing User-Agent map database to $MAP_FILE..."
+echo "[INFO] Writing User-Agent map database to ${MAP_FILE}..."
 cat << 'EOF' > "$MAP_FILE"
-# AI Bot and Scraper User-Agent Mapping
+# AI Bot and Scraper User-Agent Mapping (curated to avoid common false positives)
 map $http_user_agent $block_ai_bots {
     default 0;
-    
-    ~*(?:\.ai|-ai|_ai|ai\.|ai-|ai_|ai=|AddSearchBot|Agentic|AgentQL|Agent\ 3|Agent\ API|Agent-|AI\ Agent|AI\ Article\ Writer|AI\ Assistant|AI\ Chat|AI\ Content\ Detector|AI\ Detection|AI\ Dungeon) 1;
-    ~*(?:AI\ Journalist|AI\ Legion|AI\ RAG|AI\ Search|AI\ SEO\ Crawler|AI\ Training|AI\ Web|AI\ Writer|AI2|AIBot|aiHitBot|AIMatrix|Airesearch|AISearch|AITraining|Alexa|Alice\ Yandex|AliGenie|AliyunSec|Alpha\ AI) 1;
-    ~*(?:AlphaAI|Amazon|Amelia|AndersPinkBot|AndiBot|Anomura|Anonymous\ AI|Anthropic|AnyPicker|Anyword|Applebot|Aria\ AI|Aria\ Browse|Articoolo|Ask\ AI|Atlassian|AutoGen|Automated\ Writer|AutoML|Autonomous\ RAG) 1;
-    ~*(?:AutoRAG|Awario|AWS\ Trainium|Azure|BabyAGI|BabyCatAGI|BardBot|Basic\ RAG|Bedrock|Big\ Sur|Bigsur|Botsonic|Brightbot|Browser\ MCP\ Agent|Browser\ Use|BuddyBot|Bytebot|ByteDance|Bytespider|CarynAI) 1;
-    ~*(?:CatBoost|CC-Crawler|CCBot|Chai|Channel3Bot|Character|Charstar\ AI|Chatbot|Chatsonic|ChatUser|Chinchilla|Claude|ClearScope|Clearview|Cognitive\ AI|Cohere|Common\ Crawl|CommonCrawl|Compass|Content\ Harmony) 1;
-    ~*(?:Content\ King|Content\ Optimizer|Content\ Samurai|ContentAtScale|ContentBot|Contentedge|ContentShake|Conversion\ AI|Copilot|CopyAI|Copymatic|Copyscape|CoreWeave|Corrective\ RAG|Cotoyogi|CRAB|Crawl4AI|CrawlQ\ AI|Crawlspace|Crew\ AI) 1;
-    ~*(?:CrewAI|Crushon\ AI|Cypex|DALL-E|DarkBard|DarkBERT|DataFor|DataProvider|Datenbank\ Crawler|DeepAI|Deep\ AI|DeepL|DeepMind|Deep\ Research|DeepResearch|DeepSeek|Devin|Diffbot|Dolma|Doubao\ AI) 1;
-    ~*(?:DuckAssistBot|DuckDuckGo\ Chat|DuckDuckGo-Enhanced|Echobot|DuckDuckBot|Echobox|Elixir|FacebookBot|Factset|Falcon|FIRE-1|Firebase|Firecrawl|Flyriver|Frase\ AI|FriendlyCrawler|Gato|Gemini|Gemma|Gen\ AI) 1;
-    ~*(?:GenAI|Generative|Genspark|Gentoo-chat|Ghostwriter|GigaChat|GLM|GodMode|Goose|GPT|Grammarly|Grendizer|Grok|Groq|GT\ Bot|GTBot|GTP|Hemingway\ Editor|Hetzner|Hugging) 1;
-    ~*(?:Hunyuan|Hybrid\ Search\ RAG|Hypotenuse\ AI|iAsk|IbouBot|ICC-Crawler|Ideogram|ImageGen|Imagen|ImagesiftBot|ImageSpider|img2dataset|imgproxy|INK\ Editor|INKforall|Instructor|IntelliSeek|Inferkit|ISSCyberRiskCrawler|Janitor\ AI) 1;
-    ~*(?:Jasper|Jenni\ AI|Julius\ AI|Kafkai|Kaggle|Kangaroo|Keyword\ Density\ AI|Kimi|Klaviyo|Knowledge|KomoBot|Kruti|KunatoCrawler|LAIONDownloader|LangChain|Langfuse|Language\ AI|Le\ Chat|Lensa|Leonardo) 1;
-    ~*(?:Lightpanda|LightRAG|LinerBot|LinkupBot|LLaMA|LCC|LLM|Local\ RAG\ Agent|Lovable|Magistral|magpie-crawler|MAI-Image|Manus|MarketMuse|MBZUAI|Meltwater|Meta-AI|Meta-External|Meta-Webindexer|Meta\ AI) 1;
-    ~*(?:MetaAI|MetaTagBot|Middleware|Midjourney|Mini\ AGI|MiniMax|Mintlify|Mistral|Mixtral|model-training|Molmo|Monica|Nano|Narrative|NeevaBot|netEstate|Neural\ Text|NeuralSEO|NinjaAI|NodeZero) 1;
-    ~*(?:NotebookLM|Nova\ Act|NovaAct|Nytheon|OAI-SearchBot|OAI\ SearchBot|OASIS|Olivia|OLM|Omgili|Onyx|Open\ AI|Open\ Interpreter|OpenAGI|OpenAI|OpenBot|OpenInterpreter|OpenPi|OpenRouter|OpenText\ AI) 1;
-    ~*(?:Operator|Outwrite|OVHcloud|Owlin|Page\ Analyzer\ AI|PaLM\ 2|PanguBot|Panscient|Paperlibot|Paraphraser\.io|peer39_crawler|Perflexity|Perplexity|Petal|Phind|PiplBot|Pixmo|Playwright|PoeBot|PoeSearchBot) 1;
-    ~*(?:Poggio|Poseidon|ProWritingAid|Proximic|PulsarRPA|Puppeteer|Python\ AI|Python\ lxml|PyTorch|Qualified|Quark|QuillBot|Qopywriter|Qwen|RAG\ Agent|RAG\ Azure\ AI|RAG\ Chatbot|RAG\ Database|RAG\ IS|RAG\ Pipeline) 1;
-    ~*(?:RAG\ Search|RAG\ with|RAG-|RAG_|Raptor|React\ Agent|Reasoning|Redis\ AI\ RAG|Reka\ Flash|Replicate|RobotSpider|RunPod|Rytr|SaplingAI|SBIntuitionsBot|Scala|Scalenut|Scrap|ScriptBook|Seekr) 1;
-    ~*(?:SEObot|SEO\ Content\ Machine|SEO\ Robot|SemrushBot|Sentibot|Serper|ShapBot|Sidetrade|Simplified\ AI|Sitefinity|Skydancer|Skyvern|SlickWrite|SmartBot|Sonic|Sora|Spider/2|SpiderCreator|Spin\ Rewrite|Spinbot) 1;
-    ~*(?:Stability|Stable\ Diffusion|StableDiffusionBot|Stagehand|Stealth|Sudowrite|SummalyBot|Super\ Agent|Superagent|SuperAGI|Surfer\ AI|Taiko|TavilyBot|TerraCotta|Text\ Blaze|TextCortex|Thinkbot|Thordata|TikTokSpider|Timpibot) 1;
-    ~*(?:Tinybird|Together|Traefik|Tulu|Tülu|TurnitinBot|TwinAgent|uAgents|UI-TARS|VelenPublicWebCrawler|Venus\ Chub\ AI|Vidnami\ AI|Vision\ RAG|WARDBot|WebSurfer|WebText|WebVoyager|Webzio|WeChat|Whisper) 1;
-    ~*(?:WordAI|Wordtune|WPBot|Writecream|WriterZen|Writescope|Writesonic|WRTNBot|xAI|Xanthorox|xBot|XLNet|YaK|YaML|YandexAdditional|YouBot|Zanista|Zendesk|Zero|Zhipu) 1;
-    ~*(?:Zhuque\ AI|Zimm) 1;
+
+    ~*(?:AddSearchBot|Agentic|AgentQL|AI\ Agent|AI\ Article\ Writer|AI\ Assistant|AI\ Chat|AI\ Content\ Detector|AI\ Detection|AI\ Journalist|AI\ Legion|AI\ RAG|AI\ Search|AI\ SEO\ Crawler|AI\ Training|AI\ Writer|AIBot|aiHitBot|AISearch|AITraining) 1;
+    ~*(?:AndersPinkBot|AndiBot|Anthropic|AnyPicker|AutoGen|Automated\ Writer|AutoML|Autonomous\ RAG|AutoRAG|Awario|AWS\ Trainium|BabyAGI|BardBot|Basic\ RAG|Botsonic|Brightbot|Browser\ Use|BuddyBot|Bytebot|ByteDance|Bytespider) 1;
+    ~*(?:CC-Crawler|CCBot|Channel3Bot|ChatGPT-User|Chatsonic|ClaudeBot|Claude-Web|Cohere|Common\ Crawl|CommonCrawl|ContentAtScale|ContentBot|Conversion\ AI|CopyAI|Copymatic|Copyscape|Crawl4AI|CrawlQ\ AI|CrewAI|DALL-E) 1;
+    ~*(?:DataForSeoBot|Datenbank\ Crawler|DeepAI|DeepSeek|Diffbot|Dolma|Doubao\ AI|DuckAssistBot|Echobot|Firecrawl|FriendlyCrawler|Gemini|GigaChat|GPTBot|Grok|GTBot|HuggingFace|ICC-Crawler|ImagesiftBot|ImageSpider) 1;
+    ~*(?:img2dataset|ISSCyberRiskCrawler|KomoBot|KunatoCrawler|LAIONDownloader|LangChain|LinerBot|LinkupBot|magpie-crawler|Meta-AI|Meta-ExternalAgent|Meta-ExternalFetcher|Meta-WebIndexer|MetaTagBot|MistralAI|model-training|NeevaBot|netEstate|NotebookLM|OAI-SearchBot) 1;
+    ~*(?:Omgili|Omgilibot|OpenAI|OpenBot|PanguBot|Panscient|Paperlibot|peer39_crawler|PerplexityBot|PetalBot|PiplBot|PoeBot|PoeSearchBot|Proximic|PulsarRPA|QuillBot|RobotSpider|SBIntuitionsBot|SemrushBot|Sentibot) 1;
+    ~*(?:ShapBot|Skyvern|Spinbot|StableDiffusionBot|SummalyBot|SuperAGI|TavilyBot|Thinkbot|TikTokSpider|Timpibot|TurnitinBot|VelenPublicWebCrawler|WARDBot|WebVoyager|Webzio|WPBot|WRTNBot|YandexAdditional|YouBot|Zhipu) 1;
 }
 EOF
 
-# 3. Write the server execution rules file
-echo "📝 Writing rewrite enforcement rules to $RULES_FILE..."
+echo "[INFO] Writing enforcement rules to ${RULES_FILE}..."
 cat << 'EOF' > "$RULES_FILE"
-# Deny block if flagged by the map
+# Deny if flagged by the AI bot map
 if ($block_ai_bots) {
     return 403;
 }
 
 # Block xmlrpc.php and wp-trackback.php
-location ~* ^/(xmlrpc|wp-trackback)\.php {
+location ~* ^/(xmlrpc|wp-trackback)\.php$ {
     return 403;
 }
 EOF
 
-# 4. Rebuild and restart ea-nginx using cPanel tools
-echo "⚙️  Instructing cPanel to rebuild master configuration and apply blocks server-wide..."
+echo "[INFO] Validating Nginx configuration..."
+if ! nginx -t; then
+    echo "[ERROR] Nginx syntax test failed! Rolling back newly written files." >&2
+    rm -f "$MAP_FILE" "$RULES_FILE"
+    exit 1
+fi
+
+echo "[INFO] Rebuilding ea-nginx configuration..."
 /usr/local/cpanel/scripts/ea-nginx config --all
 
-echo "✅ Done! All AI crawlers from the blocklist will now receive a 403 Forbidden header."
+echo "[OK] AI bot blocker deployed successfully."

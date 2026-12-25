@@ -1,0 +1,33 @@
+name: Lint and Validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Collect shell scripts & check bash syntax
+        run: |
+          set -euo pipefail
+          mapfile -t SCRIPTS < <(
+            find . -maxdepth 2 -type f ! -path './.git/*' ! -path './.github/*' \
+              -exec sh -c 'head -n 1 "$1" | grep -q "^#!/bin/bash"' _ {} \; -print | sort
+          )
+          printf 'Checking %d bash scripts...\n' "${#SCRIPTS[@]}"
+          for s in "${SCRIPTS[@]}"; do
+            echo "  bash -n $s"
+            bash -n "$s"
+          done
+          shellcheck -S warning "${SCRIPTS[@]}"
+
+      - name: Validate 8G Firewall rule templates
+        run: python3 8g-firewall/validate-templates.py
+
+      - name: Check PHP syntax
+        run: php -l serverfreakinstantcache

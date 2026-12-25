@@ -1,87 +1,85 @@
 #!/bin/bash
+# Configure CSF IP reputation blocklists and ipset settings.
+#
+# Optional environment variables:
+#   CSF_DYNDNS_HOSTS - Space-separated dynamic DNS hostnames to allow
+#   CSF_ALLOW_IPS    - Space-separated internal/trusted IPs to allow via csf -a
+
+set -euo pipefail
+
+if [[ "$(id -u)" -ne 0 ]]; then
+    echo "Error: This script must be run as root." >&2
+    exit 1
+fi
 
 CSF_BLOCKLIST="/etc/csf/csf.blocklists"
 CSF_CONF="/etc/csf/csf.conf"
 CSF_DYNDNS="/etc/csf/csf.dyndns"
 
-add_blocklist() {
-    local NAME="$1"
-    local INTERVAL="$2"
-    local MAX="$3"
-    local URL="$4"
+if [[ ! -f "$CSF_CONF" || ! -f "$CSF_BLOCKLIST" ]]; then
+    echo "Error: CSF configuration files not found in /etc/csf." >&2
+    exit 1
+fi
 
-    grep -q "^${NAME}|" "$CSF_BLOCKLIST" || \
-    echo "${NAME}|${INTERVAL}|${MAX}|${URL}" >> "$CSF_BLOCKLIST"
+BACKUP_TS="$(date +%Y%m%d-%H%M%S)"
+cp -a "$CSF_CONF" "${CSF_CONF}.${BACKUP_TS}.bak"
+cp -a "$CSF_BLOCKLIST" "${CSF_BLOCKLIST}.${BACKUP_TS}.bak"
+
+add_blocklist() {
+    local name="$1"
+    local interval="$2"
+    local max="$3"
+    local url="$4"
+
+    if ! grep -q "^${name}|" "$CSF_BLOCKLIST"; then
+        echo "${name}|${interval}|${max}|${url}" >> "$CSF_BLOCKLIST"
+    fi
 }
 
-# -------------------------
-# Spamhaus Lists
-# -------------------------
-add_blocklist "SPAMDROP"    "86400" "0" "http://www.spamhaus.org/drop/drop.txt"
+# Spamhaus DROP (Note: EDROP was merged into DROP in April 2024)
+add_blocklist "SPAMDROP"    "86400" "0" "https://www.spamhaus.org/drop/drop.txt"
 add_blocklist "SPAMDROPV6"  "86400" "0" "https://www.spamhaus.org/drop/dropv6.txt"
-add_blocklist "SPAMEDROP"   "86400" "0" "http://www.spamhaus.org/drop/edrop.txt"
 
-# -------------------------
 # DShield
-# -------------------------
 add_blocklist "DSHIELD"     "86400" "0" "https://www.dshield.org/block.txt"
 
-# -------------------------
-# BOGON
-# -------------------------
-add_blocklist "BOGON"       "86400" "0" "http://www.cymru.com/Documents/bogon-bn-agg.txt"
+# Team Cymru Bogons
+add_blocklist "BOGON"       "86400" "0" "https://www.team-cymru.org/Services/Bogons/fullbogons-ipv4.txt"
 
-# -------------------------
 # Project Honey Pot
-# -------------------------
 add_blocklist "HONEYPOT"    "86400" "0" "https://www.projecthoneypot.org/list_of_ips.php?t=d&rss=1"
 
-# -------------------------
 # C.I. Army
-# -------------------------
-add_blocklist "CIARMY"      "86400" "0" "http://www.ciarmy.com/list/ci-badguys.txt"
+add_blocklist "CIARMY"      "86400" "0" "https://cinsscore.com/list/ci-badguys.txt"
 
-# -------------------------
 # GreenSnow
-# -------------------------
 add_blocklist "GREENSNOW"   "86400" "0" "https://blocklist.greensnow.co/greensnow.txt"
 
-# -------------------------
 # Blocklist.de
-# -------------------------
-add_blocklist "BDEALL"      "86400" "0" "http://lists.blocklist.de/lists/all.txt"
+add_blocklist "BDEALL"      "86400" "0" "https://lists.blocklist.de/lists/all.txt"
 
-# -------------------------
-# Your Custom Lists
-# -------------------------
+# Additional Community Lists
 add_blocklist "CSF_HIGHRISK"        "43200" "0" "https://raw.githubusercontent.com/Aetherinox/csf-firewall/main/blocklists/highrisk.ipset"
 add_blocklist "CSF_PRIVACY_GENERAL" "43200" "0" "https://blocklist.configserver.dev/privacy_general.ipset"
 
-# -------------------------
 # Optimize CSF Settings
-# -------------------------
 sed -i \
-  -e 's/^LF_IPSET_MAXELEM = ".*/LF_IPSET_MAXELEM = "400000"/' \
-  -e 's/^LF_IPSET = ".*/LF_IPSET = "1"/' \
-  -e 's/^DYNDNS = ".*/DYNDNS = "300"/' \
-  -e 's/^URLGET = ".*/URLGET = "2"/' \
-  "$CSF_CONF"
+    -e 's/^LF_IPSET_MAXELEM = ".*/LF_IPSET_MAXELEM = "400000"/' \
+    -e 's/^LF_IPSET = ".*/LF_IPSET = "1"/' \
+    -e 's/^DYNDNS = ".*/DYNDNS = "300"/' \
+    -e 's/^URLGET = ".*/URLGET = "2"/' \
+    "$CSF_CONF"
 
-# -------------------------
-# Add DYNDNS entry if missing
-# -------------------------
-grep -qxF 'aci.serverfreak.com' "$CSF_DYNDNS" || \
-echo 'aci.serverfreak.com' >> "$CSF_DYNDNS"
+# Add optional DYNDNS entries
+for host in ${CSF_DYNDNS_HOSTS:-}; do
+    touch "$CSF_DYNDNS"
+    grep -qxF "$host" "$CSF_DYNDNS" || echo "$host" >> "$CSF_DYNDNS"
+done
 
-# -------------------------
-# Allow Internal IPs
-# -------------------------
-csf -a 10.0.10.223
-csf -a 10.0.7.241
+# Allow optional internal/trusted IPs
+for ip in ${CSF_ALLOW_IPS:-}; do
+    csf -a "$ip"
+done
 
-# -------------------------
-# Restart CSF
-# -------------------------
 csf -ra
-
 echo "CSF blocklists and configuration updated successfully."

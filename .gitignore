@@ -1,0 +1,20 @@
+# Environment & secrets
+.env
+.env.*
+*.secret
+*.key
+*.pem
+
+# Logs, backups, and temporary files
+*.log
+*.bak
+*.old
+*.tmp
+*.swp
+*~
+
+# Python / OS artifacts
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

@@ -1,35 +1,58 @@
 #!/bin/bash
-# Bulk fix: Add OLS listener mappings for all cPanel addon domains
-# Run as root. Safe to re-run — skips already-mapped domains.
-# Replace ADMIN_PASS with your OLS WebAdmin password.
+# Bulk fix: Add OpenLiteSpeed listener mappings for all cPanel addon/alias domains.
+# Run as root. Safe to re-run — OLS skips already-mapped domains.
+#
+# Required environment variable:
+#   OLS_ADMIN_PASS - OpenLiteSpeed WebAdmin password
+#
+# Optional environment variables:
+#   OLS_ADMIN      - WebAdmin URL (default: https://127.0.0.1:7080)
+#   OLS_ADMIN_USER - WebAdmin username (default: admin)
+#   OLS_LISTENER   - Listener name (default: Default)
 
-OLS_ADMIN="https://127.0.0.1:7080"
-ADMIN_USER="admin"
-ADMIN_PASS="YOUR_OLS_ADMIN_PASS"
-LISTENER="Default"
+set -euo pipefail
+shopt -s nullglob
+
+if [[ "$(id -u)" -ne 0 ]]; then
+    echo "Error: This script must be run as root." >&2
+    exit 1
+fi
+
+OLS_ADMIN="${OLS_ADMIN:-https://127.0.0.1:7080}"
+OLS_ADMIN_USER="${OLS_ADMIN_USER:-admin}"
+OLS_ADMIN_PASS="${OLS_ADMIN_PASS:-}"
+OLS_LISTENER="${OLS_LISTENER:-Default}"
+
+if [[ -z "$OLS_ADMIN_PASS" || "$OLS_ADMIN_PASS" == "YOUR_OLS_ADMIN_PASS" ]]; then
+    echo "Error: Set OLS_ADMIN_PASS environment variable to your OLS WebAdmin password." >&2
+    exit 1
+fi
 
 for user_dir in /var/cpanel/userdata/*/; do
     username=$(basename "$user_dir")
     for f in "${user_dir}"*; do
         fname=$(basename "$f")
-        # Skip SSL variants, cache dir, and the main account file
-        [[ "$fname" == *"_SSL" ]] && continue
-        [[ "$fname" == "$username" ]] && continue
+        # Skip SSL variants, directories, main account file, and cache/json files
         [[ -d "$f" ]] && continue
+        [[ "$fname" == *"_SSL" || "$fname" == "main" || "$fname" == *.cache || "$fname" == *.json ]] && continue
+        [[ "$fname" == "$username" ]] && continue
 
-        servername=$(awk '/^servername:/{print $2; exit}' "$f" 2>/dev/null)
-        [ -z "$servername" ] && continue
+        servername=$(awk '/^servername:/{print $2; exit}' "$f" 2>/dev/null || true)
+        [[ -z "$servername" ]] && continue
 
-        # The addon domain is the part of the filename before the first dot
-        # e.g. icha.design.wms.edu.my -> addon is icha.design
-        addon=$(echo "$fname" | sed 's/\.[^.]*$//' )
-        # Verify this alias actually appears in the file
-        grep -qi "$addon" "$f" 2>/dev/null || continue
+        # Extract real alias/addon domains from cPanel userdata serveralias field
+        aliases=$(awk '/^serveralias:/{$1=""; print}' "$f" 2>/dev/null || true)
+        for alias_domain in $aliases; do
+            # Skip www.* aliases since we map both bare and www.<domain> together
+            [[ "$alias_domain" == www.* || "$alias_domain" == "$servername" ]] && continue
 
-        echo "Adding: $addon -> vhost $servername"
-        curl -ksSf -u "${ADMIN_USER}:${ADMIN_PASS}" \
-            -d "vhost=${servername}&domain=${addon},www.${addon}" \
-            "${OLS_ADMIN}/api/listeners/${LISTENER}/vhmap" 2>&1
+            echo "Adding: ${alias_domain} -> vhost ${servername}"
+            curl -ksSf -u "${OLS_ADMIN_USER}:${OLS_ADMIN_PASS}" \
+                --data-urlencode "vhost=${servername}" \
+                --data-urlencode "domain=${alias_domain},www.${alias_domain}" \
+                "${OLS_ADMIN}/api/listeners/${OLS_LISTENER}/vhmap" 2>&1 || true
+            echo ""
+        done
     done
 done
 
